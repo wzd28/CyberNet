@@ -6,7 +6,11 @@ The notes under it are for the team and are not pasted anywhere.
 ## What's New in Version 1.1.1
 
 ```
-New: CyberNet AI Pro is now available in the app. Subscribe from Account for more AI checks and Recovery cases every day. Manage or cancel any time in Settings.
+New: CyberNet AI Pro is now available in the app. Subscribe from Account for more AI checks and Recovery cases every day. Manage or cancel any time in Settings. Have a promo code? Tap Redeem a code in Account.
+
+Also new:
+- Daily limit message: when you have used today's checks, a clear message shows when they reset.
+- Easier for everyone: every screen is now dark, text grows with your iPhone's Larger Text setting, and VoiceOver can be used with Scan QR, including choosing a photo.
 
 This update also fixes a few things you told us about.
 
