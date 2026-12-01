@@ -2025,7 +2025,6 @@
     const link = analysed.kind === "url" ? linkParts(value) : null;
     const target = link ? `<p class="cn-ios-qr-target"><span>${esc(link.scheme)}</span><strong>${esc(link.host)}</strong><span>${esc(link.rest)}</span></p>` : `<pre class="cn-ios-qr-raw">${esc(value.slice(0, 600))}</pre>`;
     haptic(v.haptic);
-    noteFinishedCheck();
     sheet({
       id: "cnQrVerdict",
       label: `QR code result: ${v.headline}`,
@@ -2384,7 +2383,7 @@
         host.appendChild(b);
         if (area.kind === "quick_scan") addNewCheckX(box);
         const tone = /result-has-danger|verdict-headline-danger/.test(box.className + r.innerHTML.slice(0, 400)) ? "ERROR" : /uncertain/.test(box.className + r.innerHTML.slice(0, 400)) ? "WARNING" : "SUCCESS";
-        if (area.kind !== "recovery") { haptic(tone); noteFinishedCheck(); } // a finished check for the ratings prompt (never Recovery)
+        if (area.kind !== "recovery") haptic(tone);
       }
     }
   }
@@ -2454,45 +2453,59 @@
     });
   }
 
-  // ---- App Store ratings prompt (app 1.1.1). iOS's own rating prompt (CNReview, ReviewPromptPlugin.swift) is asked for once the
-  // person has finished three checks (a Quick Scan text, link or image verdict, a QR or shared-item verdict, or an Analysis AI
-  // answer; Recovery never counts). It is never asked for over a verdict: only at a calm moment, which is closing a LOW RISK
-  // result, or arriving on Home, Learn or Account. So a SCAM verdict is never followed by the prompt; the next calm moment is.
-  // Never while Recovery is open or within 10 minutes of leaving it, never over a sheet, the sign-in card or the intro, and at
-  // most once every 60 days (iOS also limits it to three times a year). The counters stay on this iPhone (localStorage, not the
-  // Preferences that sign-out clears, so the 60 days survive a sign-out). The Account tab's "Rate CyberNet AI" row is always there.
+  // ---- App Store ratings prompt (app 1.1.1). Owner, 1 Dec 2026: ask for a rating one week after the person downloaded the app,
+  // "not more and not less". iOS's own rating prompt (CNReview, ReviewPromptPlugin.swift) is asked for ONCE, at the first calm
+  // moment on or after day 7 since the install; there is no usage condition. It is never asked for over a verdict: a calm moment
+  // is closing a LOW RISK result, or arriving on Home, Learn or Account. So a SCAM verdict is never followed by the prompt; the
+  // next calm moment is. Never while Recovery is open or within 10 minutes of leaving it, never over a sheet, the sign-in card or
+  // the intro, never offline. After it was asked it is never asked again by the app (iOS itself may also decline to show it);
+  // the Account tab's "Rate CyberNet AI" row is always there. Both stamps stay on this iPhone in localStorage under cn-* keys:
+  // sign-out clears only the Keychain and Preferences, and the website's "clear data" only cybernet* keys, so neither resets them.
+  const INSTALL_KEY = "cn-install-1";
   const REVIEW_KEY = "cn-review-1";
-  const REVIEW_AFTER = 3;
-  const REVIEW_GAP_MS = 60 * 24 * 60 * 60 * 1000;
+  const REVIEW_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
   const REVIEW_AFTER_RECOVERY_MS = 10 * 60 * 1000;
   const REVIEW_CALM_PAGES = ["home", "learn", "account"];
   const APP_REVIEW_URL = "https://apps.apple.com/app/id6828596086?action=write-review";
   const reviewMoment = { recoveryAt: 0 };
+  // The install time, stamped at every launch before anything else (only the first stamp counts). An iPhone that ran an earlier
+  // version (1.0 or 1.1.0) already has the intro's stamp, cn-ios-intro-1: the time its welcome finished, on the first launch. That
+  // is the person's first use, so it is their install time: someone who has had the app for weeks is asked at the next calm
+  // moment, and someone who installed 1.1.0 two days ago in five days, not a week after updating. An earlier app whose stamp can't
+  // be read (or that left only its tracking answer) counts as installed a week ago, so it is asked at the next calm moment.
+  function noteInstall(now = Date.now()) {
+    const known = installedAt();
+    if (known) return known;
+    const intro = store.get(INTRO_KEY), introAt = Number(intro);
+    let at = now;
+    if (intro) at = Number.isFinite(introAt) && introAt > 0 && introAt <= now ? introAt : now - REVIEW_WAIT_MS;
+    else if (store.get("cn-ios-tracking")) at = now - REVIEW_WAIT_MS;
+    store.set(INSTALL_KEY, String(at));
+    return at;
+  }
+  function installedAt() {
+    const at = Number(store.get(INSTALL_KEY));
+    return Number.isFinite(at) && at > 0 ? at : 0;
+  }
+  // (an earlier 1.1.1 TestFlight build stored { checks, askedAt } here; its askedAt still counts as asked)
   function reviewRead() {
     try {
       const v = JSON.parse(store.get(REVIEW_KEY) || "{}") || {};
-      return { checks: Math.max(0, Math.floor(Number(v.checks) || 0)), askedAt: Math.max(0, Number(v.askedAt) || 0) };
-    } catch { return { checks: 0, askedAt: 0 }; }
+      return { askedAt: Math.max(0, Number(v.askedAt) || 0) };
+    } catch { return { askedAt: 0 }; }
   }
-  function reviewDue(s, now) {
-    return s.checks >= REVIEW_AFTER && (!s.askedAt || now - s.askedAt >= REVIEW_GAP_MS);
+  function reviewDue(s, installed, now) {
+    return !s.askedAt && installed > 0 && now - installed >= REVIEW_WAIT_MS;
   }
-  // A finished check (never Recovery). Counting only: the prompt waits for a calm moment.
-  function noteFinishedCheck() {
-    const s = reviewRead();
-    s.checks = Math.min(s.checks + 1, 1000);
-    store.set(REVIEW_KEY, JSON.stringify(s));
-  }
-  // A calm moment: ask if three checks are done, 60 days have passed and nothing else is on the screen. true when it asked.
+  // A calm moment: ask if 7 days have passed since the install, it was never asked and nothing else is on the screen. true when it asked.
   function maybeAskReview(where, now = Date.now()) {
     const review = P("CNReview");
     if (!review) return false;
-    const s = reviewRead();
-    if (!reviewDue(s, now)) return false;
+    if (!reviewDue(reviewRead(), installedAt(), now)) return false;
     if (activePage() === "recovery" || (reviewMoment.recoveryAt && now - reviewMoment.recoveryAt < REVIEW_AFTER_RECOVERY_MS)) return false;
     if (sheetStack.length || cardOpen || $("#cnIntroStage") || offline) return false;
-    // the stamp is written first, so a prompt that fails (or a page that reloads) never asks again within the 60 days
-    store.set(REVIEW_KEY, JSON.stringify({ checks: 0, askedAt: now }));
+    // the stamp is written first, so a prompt that fails (or a page that reloads) never asks again
+    store.set(REVIEW_KEY, JSON.stringify({ askedAt: now }));
     try { Promise.resolve(review.requestReview()).catch(error => report(error, `review ${where}`)); } catch (error) { report(error, `review ${where}`); }
     return true;
   }
@@ -2780,12 +2793,24 @@
   }
   // Larger Text: follow the iPhone's text size (Dynamic Type) up to the largest accessibility sizes (AX5 body is about 53 pt,
   // so a 16..40 px root covers about 235%). It runs at start and again each time the app comes back (the size may have changed).
+  const CHAT_XL_PLACEHOLDER = "Message or link";
   function dynamicType() {
     const probe = el('<span aria-hidden="true" style="position:absolute;visibility:hidden;font:-apple-system-body">x</span>');
     d.body.appendChild(probe);
     const px = parseFloat(getComputedStyle(probe).fontSize);
     probe.remove();
-    if (Number.isFinite(px) && px > 0) root.style.fontSize = `${Math.min(40, Math.max(16, px * (16 / 17)))}px`;
+    if (!(Number.isFinite(px) && px > 0)) return;
+    const size = Math.min(40, Math.max(16, px * (16 / 17)));
+    root.style.fontSize = `${size}px`;
+    // The accessibility sizes (root 22 px and up, AX1 and larger): the Analysis AI box takes its own row above the attach and Send
+    // buttons and grows with its text (ios.css), and its placeholder is short enough to be read whole (accessibility review minor).
+    const xl = size >= 22;
+    root.classList.toggle("cn-ios-text-xl", xl);
+    const chat = $("#chatInput");
+    if (chat) {
+      if (!("cnPlaceholder" in chat.dataset)) chat.dataset.cnPlaceholder = chat.placeholder || "";
+      chat.placeholder = xl ? CHAT_XL_PLACEHOLDER : chat.dataset.cnPlaceholder;
+    }
   }
 
   /* ================================================================ 14. tracking, analytics, lifecycle */
@@ -2814,6 +2839,7 @@
 
   function start() {
     try {
+      noteInstall(); // the ratings prompt's install time: before the intro (whose stamp marks an earlier version) is shown and stamped
       buildWebTabbar();
       buildCheckSwitch();
       watchPages();

@@ -87,6 +87,21 @@ html.cn-ios .auth-text-btn,
 html.cn-ios .cn-legal-link-btn,
 html.cn-ios .chat-attach-btn,
 html.cn-ios .send-btn { min-height: 44px; min-width: 44px; }
+/* Larger Text at the accessibility sizes (ios.js dynamicType sets cn-ios-text-xl from a 22 px root): the Analysis AI box takes a
+   full row above attach / clear / Send and its height follows the text size instead of a fixed 44 px strip; Send stays its own size
+   at the end of the second row. It is still a one-line field (<input> in the shared page), so a long message scrolls sideways. (Accessibility review minor: placeholder cut, Send squeezed beside the box.) */
+html.cn-ios.cn-ios-text-xl #cybernetai #chatInput {
+  order: -1;
+  flex: 1 1 100%;
+  height: auto;
+  min-height: 44px;
+  padding: .3em var(--cn-2, 8px);
+  line-height: 1.25;
+}
+html.cn-ios.cn-ios-text-xl #cybernetai #chatSendBtn.send-btn {
+  flex: none;
+  margin-left: auto;
+}
 html.cn-ios :focus-visible { outline: 2px solid var(--cn-ios-accent); outline-offset: 2px; }
 
 /* The Check screen's "not antivirus" line. */

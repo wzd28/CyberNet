@@ -755,8 +755,9 @@ try {
         }
       }
 
-      // ---- App Store ratings prompt (app 1.1.1): after the third finished check, only at a calm moment, never after Recovery, at most
-      // once every 60 days. The counting and asking functions are cut out of the built ios.js and run with a fake store, clock and plugin.
+      // ---- App Store ratings prompt (app 1.1.1, owner 1 Dec 2026: "1 week after downloading, not more and not less"): asked once, at
+      // the first calm moment on or after day 7 since the install, never after Recovery, never again automatically. The install date and
+      // asking functions are cut out of the built ios.js and run with a fake store, clock and plugin.
       {
         const kv = new Map();
         const fakeStore = { get: k => (kv.has(k) ? kv.get(k) : null), set: (k, v) => kv.set(k, String(v)), del: k => kv.delete(k) };
@@ -766,50 +767,77 @@ try {
         const stack = [];
         let rv = null;
         try {
-          rv = run(["REVIEW_KEY", "REVIEW_AFTER", "REVIEW_GAP_MS", "REVIEW_AFTER_RECOVERY_MS", "REVIEW_CALM_PAGES", "APP_REVIEW_URL", "reviewMoment", "reviewRead", "reviewDue", "noteFinishedCheck", "maybeAskReview", "rateApp"],
+          rv = run(["INTRO_KEY", "INSTALL_KEY", "REVIEW_KEY", "REVIEW_WAIT_MS", "REVIEW_AFTER_RECOVERY_MS", "REVIEW_CALM_PAGES", "APP_REVIEW_URL", "reviewMoment", "noteInstall", "installedAt", "reviewRead", "reviewDue", "maybeAskReview", "rateApp"],
             ["store", "P", "activePage", "sheetStack", "cardOpen", "$", "offline", "report", "openExternal"],
-            "{ REVIEW_KEY, REVIEW_CALM_PAGES, APP_REVIEW_URL, reviewMoment, reviewRead, noteFinishedCheck, maybeAskReview, rateApp, set(k, v) { if (k === 'cardOpen') cardOpen = v; if (k === 'offline') offline = v; } }",
+            "{ INTRO_KEY, INSTALL_KEY, REVIEW_KEY, REVIEW_WAIT_MS, REVIEW_CALM_PAGES, APP_REVIEW_URL, reviewMoment, noteInstall, installedAt, reviewRead, maybeAskReview, rateApp, set(k, v) { if (k === 'cardOpen') cardOpen = v; if (k === 'offline') offline = v; } }",
             fakeStore, name => (name === "CNReview" ? plugin : null), () => page, stack, null, () => null, false, (e, where) => reported.push(where), url => opened.push(url));
         } catch (error) { check("Ratings prompt: its functions can be run", false, error.message); }
         if (rv) {
-          const DAY = 24 * 60 * 60 * 1000, t0 = Date.parse("2026-12-01T10:00:00Z");
-          rv.noteFinishedCheck(); rv.noteFinishedCheck();
-          const early = rv.maybeAskReview("home", t0);
-          rv.noteFinishedCheck();
-          const third = rv.maybeAskReview("home", t0);
-          const stamped = rv.reviewRead();
-          check("Ratings prompt: not before the third finished check; at the first calm moment after it, it asks once and resets the count (stamp written)", early === false && third === true && asked.length === 1 && stamped.checks === 0 && stamped.askedAt === t0, [early, third, asked.length, stamped]);
-          for (let i = 0; i < 5; i++) rv.noteFinishedCheck();
-          const day30 = rv.maybeAskReview("home", t0 + 30 * DAY), day59 = rv.maybeAskReview("home", t0 + 59 * DAY), day60 = rv.maybeAskReview("home", t0 + 60 * DAY);
-          check("Ratings prompt: never more than once every 60 days (asks again only on day 60)", day30 === false && day59 === false && day60 === true && asked.length === 2, [day30, day59, day60]);
-          const t1 = t0 + 200 * DAY;
-          for (let i = 0; i < 3; i++) rv.noteFinishedCheck();
+          const DAY = 24 * 60 * 60 * 1000, HOUR = 60 * 60 * 1000, t0 = Date.parse("2026-12-01T10:00:00Z");
+          check("Ratings prompt: the wait is exactly 7 days; the install and review keys are not Preferences or cybernet* keys (sign-out and Clear data keep them)", rv.REVIEW_WAIT_MS === 7 * DAY && rv.INSTALL_KEY === "cn-install-1" && rv.REVIEW_KEY === "cn-review-1" && !/^cybernet/i.test(rv.INSTALL_KEY + rv.REVIEW_KEY));
+          // a new install: the first launch stamps now, and a later launch never moves it
+          const first = rv.noteInstall(t0), again = rv.noteInstall(t0 + 3 * DAY);
+          check("Ratings prompt: a new install stamps its install time once (a later launch keeps the first stamp)", first === t0 && again === t0 && rv.installedAt() === t0 && kv.get("cn-install-1") === String(t0), [first, again]);
+          page = "home";
+          const day0 = rv.maybeAskReview("home", t0 + HOUR), day6 = rv.maybeAskReview("home", t0 + 7 * DAY - 1);
+          check("Ratings prompt: never before 7 full days since the install, however much the app is used", day0 === false && day6 === false && asked.length === 0, [day0, day6]);
+          const day7 = rv.maybeAskReview("home", t0 + 7 * DAY);
+          check("Ratings prompt: asks at the first calm moment on day 7 and writes the asked stamp", day7 === true && asked.length === 1 && rv.reviewRead().askedAt === t0 + 7 * DAY, [day7, rv.reviewRead()]);
+          const day8 = rv.maybeAskReview("home", t0 + 8 * DAY), day400 = rv.maybeAskReview("learn", t0 + 400 * DAY);
+          check("Ratings prompt: once only; it never asks again by itself (not after 60 days, not after a year)", day8 === false && day400 === false && asked.length === 1, [day8, day400]);
+          // the calm-moment guards, on day 9 of a fresh install
+          kv.clear();
+          rv.noteInstall(t0);
+          const t1 = t0 + 9 * DAY;
           page = "recovery"; const onRecovery = rv.maybeAskReview("close", t1); page = "home";
           rv.reviewMoment.recoveryAt = t1 - 60 * 1000; const justLeft = rv.maybeAskReview("home", t1);
           stack.push({}); rv.reviewMoment.recoveryAt = 0; const overSheet = rv.maybeAskReview("home", t1); stack.pop();
           rv.set("cardOpen", Promise.resolve()); const overCard = rv.maybeAskReview("home", t1); rv.set("cardOpen", null);
           rv.set("offline", true); const off = rv.maybeAskReview("home", t1); rv.set("offline", false);
           const saved = plugin; plugin = null; const noPlugin = rv.maybeAskReview("home", t1); plugin = saved;
-          check("Ratings prompt: never on Recovery or within 10 minutes of leaving it, never over a sheet or the sign-in card, never offline or without the plugin (and the count is kept for later)", [onRecovery, justLeft, overSheet, overCard, off, noPlugin].every(x => x === false) && asked.length === 2 && rv.reviewRead().checks === 3, [onRecovery, justLeft, overSheet, overCard, off, noPlugin]);
+          check("Ratings prompt: never on Recovery or within 10 minutes of leaving it, never over a sheet or the sign-in card, never offline or without the plugin (and it stays due for later)", [onRecovery, justLeft, overSheet, overCard, off, noPlugin].every(x => x === false) && asked.length === 1 && rv.reviewRead().askedAt === 0, [onRecovery, justLeft, overSheet, overCard, off, noPlugin]);
           rv.reviewMoment.recoveryAt = t1 - 11 * 60 * 1000;
           const later11 = rv.maybeAskReview("home", t1);
-          check("Ratings prompt: 10 minutes after Recovery, the next calm moment asks", later11 === true && asked.length === 3);
+          check("Ratings prompt: 10 minutes after Recovery, the next calm moment asks", later11 === true && asked.length === 2);
+          rv.reviewMoment.recoveryAt = 0;
+          // someone updating from 1.1.0 (or 1.0): the intro's own stamp (cn-ios-intro-1, the time the welcome finished) is their first use
+          kv.clear(); kv.set(rv.INTRO_KEY, String(t0 - 30 * DAY));
+          const old = rv.noteInstall(t0);
+          const oldAsk = rv.maybeAskReview("home", t0 + HOUR);
+          check("Ratings prompt: updating from 1.1.0 after more than a week of use, the install date is the intro's stamp, so the next calm moment asks", old === t0 - 30 * DAY && oldAsk === true && asked.length === 3, [old, oldAsk]);
+          kv.clear(); kv.set(rv.INTRO_KEY, String(t0 - 2 * DAY));
+          const recent = rv.noteInstall(t0);
+          const recentEarly = rv.maybeAskReview("home", t0 + 4 * DAY), recentDue = rv.maybeAskReview("home", t0 + 5 * DAY);
+          check("Ratings prompt: updating from 1.1.0 two days after installing, it still waits for day 7 since that first use (not 7 days after the update)", recent === t0 - 2 * DAY && recentEarly === false && recentDue === true && asked.length === 4, [recent, recentEarly, recentDue]);
+          kv.clear(); kv.set(rv.INTRO_KEY, "yes");
+          const odd = rv.noteInstall(t0);
+          kv.clear(); kv.set(rv.INTRO_KEY, String(t0 + 50 * DAY));
+          const future = rv.noteInstall(t0);
+          kv.clear(); kv.set("cn-ios-tracking", "denied");
+          const trackedOnly = rv.noteInstall(t0);
+          check("Ratings prompt: an earlier app whose stamp can't be read (or is in the future), or that left only its tracking answer, counts as installed 7 days ago", odd === t0 - 7 * DAY && future === t0 - 7 * DAY && trackedOnly === t0 - 7 * DAY, [odd, future, trackedOnly]);
+          kv.clear(); kv.set(rv.REVIEW_KEY, JSON.stringify({ checks: 2, askedAt: t0 - 3 * DAY })); kv.set(rv.INTRO_KEY, String(t0 - 90 * DAY));
+          rv.noteInstall(t0);
+          check("Ratings prompt: a TestFlight tester already asked by the earlier 1.1.1 rule is not asked again", rv.maybeAskReview("home", t0) === false && asked.length === 4);
+          kv.clear();
+          check("Ratings prompt: with no install stamp at all it never asks (a stamp is always written at launch first)", rv.installedAt() === 0 && rv.maybeAskReview("home", t0 + 100 * DAY) === false && asked.length === 4);
+          rv.noteInstall(t0);
           plugin = { requestReview: async () => { throw new Error("no scene"); } };
-          for (let i = 0; i < 3; i++) rv.noteFinishedCheck();
-          const failing = rv.maybeAskReview("qr", t1 + 61 * DAY);
+          const failing = rv.maybeAskReview("account", t0 + 7 * DAY);
           await new Promise(r => setTimeout(r, 0));
-          check("Ratings prompt: a plugin that fails is reported and still counts as asked (no second try within 60 days)", failing === true && reported.includes("review qr") && rv.reviewRead().askedAt === t1 + 61 * DAY && rv.maybeAskReview("qr", t1 + 62 * DAY) === false, reported);
-          kv.set(rv.REVIEW_KEY, "not json");
-          check("Ratings prompt: a damaged stored value reads as a fresh start", JSON.stringify(rv.reviewRead()) === '{"checks":0,"askedAt":0}');
+          check("Ratings prompt: a plugin that fails is reported and still counts as asked (no second try)", failing === true && reported.includes("review account") && rv.reviewRead().askedAt === t0 + 7 * DAY && rv.maybeAskReview("account", t0 + 70 * DAY) === false, reported);
+          kv.set(rv.REVIEW_KEY, "not json"); kv.set(rv.INSTALL_KEY, "soon");
+          check("Ratings prompt: damaged stored values read as not asked and no install date", JSON.stringify(rv.reviewRead()) === '{"askedAt":0}' && rv.installedAt() === 0);
           rv.rateApp();
           check("Ratings prompt: Account > Rate CyberNet AI opens CyberNet AI's own write-a-review page through openExternal", opened.length === 1 && opened[0] === "https://apps.apple.com/app/id6828596086?action=write-review" && rv.APP_REVIEW_URL === opened[0]);
           check("Ratings prompt: the calm pages are Home, Learn and Account (never Recovery or a Check page)", rv.REVIEW_CALM_PAGES.join("|") === "home|learn|account");
         }
-        // where it is wired: counting at every finished check except Recovery; asking only at the calm moments
-        const deco = fnText("decorateResults"), qr = fnText("showQrVerdict"), pagesFn = fnText("watchPages"), closeX = fnText("addNewCheckX");
-        check("Ratings prompt: a Quick Scan verdict and an Analysis AI answer count (Recovery's area never does); a QR or shared-item verdict counts when its sheet opens", /if\(area\.kind!=="recovery"\)\{haptic\(tone\);noteFinishedCheck\(\);?\}/.test(deco) && qr.indexOf("noteFinishedCheck()") > 0 && qr.indexOf("noteFinishedCheck()") < qr.indexOf("sheet({"));
+        // where it is wired: the install stamp at launch before the intro decides anything; asking only at the calm moments; no usage counting left
+        const deco = fnText("decorateResults"), qr = fnText("showQrVerdict"), pagesFn = fnText("watchPages"), closeX = fnText("addNewCheckX"), startFn = fnText("start");
+        check("Ratings prompt: the install time is stamped at every launch, before the first-launch check reads the intro stamp", startFn.indexOf("noteInstall()") > 0 && startFn.indexOf("noteInstall()") < startFn.indexOf("constfirst=!store.get(INTRO_KEY)"));
+        check("Ratings prompt: no usage counting is left (the old 'after three checks' rule is gone)", !/noteFinishedCheck|REVIEW_AFTER\b|REVIEW_GAP_MS/.test(iosJs) && /if\(area\.kind!=="recovery"\)haptic\(tone\)/.test(deco) && !/noteFinishedCheck/.test(qr));
         check("Ratings prompt: asked only when a LOW RISK QR verdict is closed (not Open in Safari, Scan another or the AI), when a LOW RISK Quick Scan result is closed with its X, or on arriving at a calm page; Recovery stamps the time instead", /\.then\((\w+)=>\{syncTabs\(\);if\(\1===null&&v\.tone==="safe"\)later\(\(\)=>maybeAskReview\("qr"\),400\);?\}\);?\}$/.test(qr) && /constcalm=!\/result-has-danger\|verdict-headline-danger\|uncertain\//.test(closeX) && /if\(calm\)later\(\(\)=>maybeAskReview\("close"\),400\)/.test(closeX) && /if\(now==="recovery"\|\|from==="recovery"\)reviewMoment\.recoveryAt=Date\.now\(\);elseif\(REVIEW_CALM_PAGES\.includes\(now\)\)later\(\(\)=>maybeAskReview\(now\),700\)/.test(pagesFn) && (squash(iosJs).match(/maybeAskReview\(/g) || []).length === 4, [qr.slice(-300)]);
-        check("Ratings prompt: the stamp is stored before the native call, and the native call is the only CNReview use", /store\.set\(REVIEW_KEY,JSON\.stringify\(\{checks:0,askedAt:now\}\)\);try\{Promise\.resolve\(review\.requestReview\(\)\)/.test(fnText("maybeAskReview")) && (iosJs.match(/CNReview/g) || []).length === 1);
+        check("Ratings prompt: the stamp is stored before the native call, and the native call is the only CNReview use", /store\.set\(REVIEW_KEY,JSON\.stringify\(\{askedAt:now\}\)\);try\{Promise\.resolve\(review\.requestReview\(\)\)/.test(fnText("maybeAskReview")) && (iosJs.match(/CNReview/g) || []).length === 1);
         const rateRow = parse(html.slice(html.indexOf('<section id="account"'), html.indexOf("</section>", html.indexOf('<section id="account"')))).find(n => attr(n, "data-ios-action") === "rate");
         check("Ratings prompt: Account > Help has a Rate CyberNet AI row (for everyone, signed in or not) and bindAccount opens it", rateRow && textOf(rateRow).trim() === "Rate CyberNet AI" && rateRow.tagName === "button" && /elseif\(action==="rate"\)rateApp\(\)/.test(fnText("bindAccount")), rateRow && textOf(rateRow));
         const reviewSwift = await readFile(path.join(mobile, "native", "App", "Plugins", "ReviewPromptPlugin.swift"), "utf8");
@@ -1443,13 +1471,24 @@ try {
         }
         // ---- Accessibility 1.1.1 (Larger Text): the root follows Dynamic Type up to the accessibility sizes (no 22 px cap)
         {
-          const sizeFor = px => {
-            const rootEl = { style: {} };
-            run(["dynamicType"], ["el", "d", "getComputedStyle", "root"], "dynamicType", () => ({ remove() {} }), { body: { appendChild() {} } }, () => ({ fontSize: `${px}px` }), rootEl)();
-            return rootEl.style.fontSize;
+          const chat = { placeholder: "Paste a message, link, or describe what happened...", dataset: {} };
+          const layout = px => {
+            const classes = new Set();
+            const rootEl = { style: {}, classList: { toggle: (c, on) => { if (on) classes.add(c); else classes.delete(c); } } };
+            run(["CHAT_XL_PLACEHOLDER", "dynamicType"], ["el", "d", "getComputedStyle", "root", "$"], "dynamicType", () => ({ remove() {} }), { body: { appendChild() {} } }, () => ({ fontSize: `${px}px` }), rootEl, sel => (sel === "#chatInput" ? chat : null))();
+            return { size: rootEl.style.fontSize, xl: classes.has("cn-ios-text-xl"), placeholder: chat.placeholder };
           };
+          const sizeFor = px => layout(px).size;
           check("Larger Text: the root font size follows the iPhone's text size from 16 px up to 40 px (AX sizes), not capped at 22 px, and is read again when the app comes back",
             sizeFor(17) === "16px" && sizeFor(14) === "16px" && sizeFor(23) === `${23 * 16 / 17}px` && sizeFor(40) === `${40 * 16 / 17}px` && sizeFor(53) === "40px" && !/Math\.min\(22/.test(fnText("dynamicType")) && /isActive\)\{[^}]*dynamicType\(\);?\}/.test(iosJs.replace(/\s+/g, "")), [sizeFor(17), sizeFor(23), sizeFor(53)]);
+          // Accessibility review minor (Analysis AI composer at the largest sizes: placeholder cut, Send squeezed beside it)
+          const normal = layout(17), big = layout(28), back = layout(19);
+          check("Larger Text: from an accessibility size (root 22 px and up) the root gets cn-ios-text-xl and the Analysis AI box a short placeholder; back at a normal size both are undone",
+            !normal.xl && normal.placeholder === "Paste a message, link, or describe what happened..." && big.xl && big.placeholder === "Message or link" && !back.xl && back.placeholder === "Paste a message, link, or describe what happened...", [normal, big, back]);
+          const xlRule = sel => ((cssRaw.match(new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`)) || [])[1] || "").replace(/\s+/g, " ");
+          const xlInput = xlRule("html.cn-ios.cn-ios-text-xl #cybernetai #chatInput"), xlSend = xlRule("html.cn-ios.cn-ios-text-xl #cybernetai #chatSendBtn.send-btn");
+          check("Larger Text: at those sizes the Analysis AI box takes a full row and its height follows the text size (no fixed 44 px height), and Send keeps its size at the end of the next row",
+            /flex:1 1 100%/.test(xlInput) && /height:auto/.test(xlInput) && /min-height:44px/.test(xlInput) && /order:-1/.test(xlInput) && /margin-left:auto/.test(xlSend) && /flex:none/.test(xlSend), [xlInput, xlSend]);
         }
         check("Tab bar: a page view is counted when the page changes, not each time the highlight is put back", /page!==lastPageViewed\)\{lastPageViewed=page;w\.CNAnalytics\.page\(/.test(fnText("syncTabs")));
       }

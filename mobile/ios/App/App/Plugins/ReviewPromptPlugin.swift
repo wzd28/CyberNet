@@ -3,7 +3,7 @@ import StoreKit
 import Capacitor
 
 /// The App Store ratings prompt (app 1.1.1). Used by mobile/web-ios/ios.js, which decides when to ask
-/// (after the third finished check, at a calm moment, never after Recovery, at most once every 60 days).
+/// (once, at the first calm moment on or after day 7 since the install, never after Recovery).
 ///
 /// JS name `CNReview`:
 ///   requestReview()  -> {}   asks iOS to show the rating prompt over the app's window scene.
