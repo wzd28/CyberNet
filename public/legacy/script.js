@@ -1494,17 +1494,26 @@ document.addEventListener("DOMContentLoaded", () => {
       return null;
     }
   }
-  let signupSourceTagged = "";
+  let signupSourceTagged = "", signupSourceTries = 0;
   function tagNewAccount(user) {
-    if (!user || !appState.supabase || signupSourceTagged === user.id) return;
+    if (!user || !appState.supabase || signupSourceTagged === user.id || signupSourceTries >= 3) return;
     const meta = user.user_metadata || {};
     if (meta.signup_source) return;
     const age = Date.now() - Date.parse(user.created_at || "");
     if (!(age > -5 * 60 * 1e3 && age < 15 * 60 * 1e3)) return;
     const source = signupSource() || { s: "", m: "", c: "", k: "", r: "", d: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10) };
     signupSourceTagged = user.id;
+    signupSourceTries++;
     const retry = () => {
-      if (signupSourceTagged === user.id) signupSourceTagged = "";
+      if (signupSourceTagged !== user.id) return;
+      signupSourceTagged = "";
+      setTimeout(() => {
+        var _a2;
+        try {
+          if (((_a2 = appState.user) == null ? void 0 : _a2.id) === user.id) tagNewAccount(appState.user);
+        } catch (e) {
+        }
+      }, 5e3);
     };
     appState.supabase.auth.updateUser({ data: { signup_source: source } }).then((res) => {
       if (!res || res.error) retry();

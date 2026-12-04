@@ -1357,18 +1357,23 @@ document.addEventListener("DOMContentLoaded",()=>{
   /* Google, Sign in with Apple (app) and a late email confirmation create or finish the account without signUp's data:
      add the source once, on a first sign-in (account under 15 minutes old) that has none yet. Device clocks run
      behind the server's, so created_at up to 5 minutes "in the future" still counts. supabase-js answers a failed
-     update with {error} (it does not throw): the account is then tried again on the next session event. A website
+     update with {error} (it does not throw): it is tried again 5 seconds later (at most 3 tries per page). A website
      visitor without cn-src (storage blocked) gets the empty, direct source rather than none. */
-  let signupSourceTagged="";
+  let signupSourceTagged="",signupSourceTries=0;
   function tagNewAccount(user){
-    if(!user||!appState.supabase||signupSourceTagged===user.id)return;
+    if(!user||!appState.supabase||signupSourceTagged===user.id||signupSourceTries>=3)return;
     const meta=user.user_metadata||{};
     if(meta.signup_source)return;
     const age=Date.now()-Date.parse(user.created_at||"");
     if(!(age>-5*60*1000&&age<15*60*1000))return;
     const source=signupSource()||{s:"",m:"",c:"",k:"",r:"",d:new Date().toISOString().slice(0,10)};
     signupSourceTagged=user.id;
-    const retry=()=>{if(signupSourceTagged===user.id)signupSourceTagged=""};
+    signupSourceTries++;
+    const retry=()=>{
+      if(signupSourceTagged!==user.id)return;
+      signupSourceTagged="";
+      setTimeout(()=>{try{if(appState.user?.id===user.id)tagNewAccount(appState.user)}catch{}},5000);
+    };
     appState.supabase.auth.updateUser({data:{signup_source:source}}).then(res=>{if(!res||res.error)retry()},retry);
   }
 /*@web*/  /* Funnel counts (netlify/functions/funnel.mjs, 18 Nov 2026): one anonymous +1 per step and per browser

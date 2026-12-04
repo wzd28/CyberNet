@@ -74,15 +74,16 @@ const start = script.indexOf("  /* Sign-up source: user_metadata"), end = script
 check("helper block found", start > 0 && end > start, true);
 const today2 = new Date().toISOString().slice(0, 10);
 const flush = () => new Promise(r => setTimeout(r, 0));
-function loadHelpers(code, { stored, failFirst = 0 } = {}) {
-  const calls = [];
+function loadHelpers(code, { stored, failFirst = 0, user = null } = {}) {
+  const calls = [], timers = [];
   let failures = failFirst;
   const localStorage = { getItem: k => { if (stored === "throw") throw new Error("storage must not be read"); return k === "cn-src" ? (stored ?? null) : null; } };
-  const box = { localStorage, Date, JSON, String,
-    appState: { supabase: { auth: { updateUser: arg => { calls.push(arg); return Promise.resolve(failures-- > 0 ? { data: null, error: { message: "network" } } : { data: {}, error: null }); } } } } };
+  const box = { localStorage, Date, JSON, String, setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    appState: { user, supabase: { auth: { updateUser: arg => { calls.push(arg); return Promise.resolve(failures-- > 0 ? { data: null, error: { message: "network" } } : { data: {}, error: null }); } } } } };
   vm.createContext(box);
   vm.runInContext(code + "\nthis.signupSource=signupSource;this.tag=tagNewAccount;", box);
-  return { box, calls };
+  const runTimers = async () => { while (timers.length) { timers.shift().fn(); await flush(); } };
+  return { box, calls, timers, runTimers };
 }
 const fresh = (id = "u1", ms = 60 * 1000, meta = {}) => ({ id, created_at: new Date(Date.now() - ms).toISOString(), user_metadata: meta });
 if (start > 0 && end > start) {
@@ -123,6 +124,28 @@ if (start > 0 && end > start) {
     check("web: a failed update is tried again on the next session event", calls.length, 2);
     box.tag(fresh());
     check("web: ...and not after it worked", calls.length, 2);
+  }
+  {
+    // nothing else calls the tagger after a failure (both syncSession calls of a return run before it settles):
+    // it tries again by itself a few seconds later, a bounded number of times
+    const u = fresh("u4");
+    const { box, calls, timers, runTimers } = loadHelpers(webCode, { stored: JSON.stringify({ s: "x" }), failFirst: 1, user: u });
+    box.tag(u);
+    await flush();
+    check("web: a failure schedules one re-try a few seconds later", [timers.length, timers[0]?.ms >= 1000], [1, true]);
+    await runTimers();
+    check("web: the scheduled re-try tags the account", calls.length, 2);
+  }
+  {
+    const u = fresh("u5");
+    const { box, calls, runTimers } = loadHelpers(webCode, { stored: JSON.stringify({ s: "x" }), failFirst: 99, user: u });
+    box.tag(u);
+    await flush();
+    await runTimers();
+    box.tag(u);
+    await flush();
+    await runTimers();
+    check("web: at most 3 attempts per page when the server keeps refusing", calls.length, 3);
   }
   // iPhone app
   check("iOS helpers: no localStorage read left", /localStorage/.test(iosCode), false);
