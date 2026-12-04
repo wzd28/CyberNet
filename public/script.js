@@ -1342,8 +1342,9 @@ document.addEventListener("DOMContentLoaded",()=>{
     try{return await request}finally{if(accountStatusInflight===request)accountStatusInflight=null}
   }
 
-  /* Sign-up source (cn-src, kept by the head snippet in index.html on the first arrival). It goes into
-     the new account's user_metadata as signup_source, so sign-ups can be counted per platform. */
+  /* Sign-up source: user_metadata.signup_source {s,m,c,k,r,d} on every new account, so sign-ups can be counted per
+     platform and per ad. Website: the first-touch cn-src kept by the head snippet in index.html (#cnSrcCapture).
+     iPhone app: always s "ios_app" (the app has no landing address and no cn-src). */
 /*@web*/  function signupSource(){
     try{
       const raw=JSON.parse(localStorage.getItem("cn-src")||"null");
@@ -1351,21 +1352,25 @@ document.addEventListener("DOMContentLoaded",()=>{
       const t=v=>String(v||"").trim().slice(0,60);
       return{s:t(raw.s),m:t(raw.m),c:t(raw.c),k:t(raw.k),r:t(raw.r),d:t(raw.d)};
     }catch{return null}
-  }
-  /* Google sign-in creates the account without signUp: add the source once, right after a first
-     sign-in (account under 15 minutes old) that has none yet. */
-  let signupSourceTried=false;
-  function tagNewGoogleAccount(user){
-    if(signupSourceTried||!user||!appState.supabase)return;
+  }/*@end-web*//*@ios
+  function signupSource(){return{s:"ios_app",m:"",c:"",k:"",r:"",d:new Date().toISOString().slice(0,10)}} @end-ios*/
+  /* Google, Sign in with Apple (app) and a late email confirmation create or finish the account without signUp's data:
+     add the source once, on a first sign-in (account under 15 minutes old) that has none yet. Device clocks run
+     behind the server's, so created_at up to 5 minutes "in the future" still counts. supabase-js answers a failed
+     update with {error} (it does not throw): the account is then tried again on the next session event. A website
+     visitor without cn-src (storage blocked) gets the empty, direct source rather than none. */
+  let signupSourceTagged="";
+  function tagNewAccount(user){
+    if(!user||!appState.supabase||signupSourceTagged===user.id)return;
     const meta=user.user_metadata||{};
     if(meta.signup_source)return;
     const age=Date.now()-Date.parse(user.created_at||"");
-    if(!(age>=0&&age<15*60*1000))return;
-    const source=signupSource();
-    if(!source)return;
-    signupSourceTried=true;
-    appState.supabase.auth.updateUser({data:{signup_source:source}}).catch(()=>{});
-  }/*@end-web*/
+    if(!(age>-5*60*1000&&age<15*60*1000))return;
+    const source=signupSource()||{s:"",m:"",c:"",k:"",r:"",d:new Date().toISOString().slice(0,10)};
+    signupSourceTagged=user.id;
+    const retry=()=>{if(signupSourceTagged===user.id)signupSourceTagged=""};
+    appState.supabase.auth.updateUser({data:{signup_source:source}}).then(res=>{if(!res||res.error)retry()},retry);
+  }
 /*@web*/  /* Funnel counts (netlify/functions/funnel.mjs, 18 Nov 2026): one anonymous +1 per step and per browser
      session (sessionStorage cn-fun-<step>), sent without cookies, so the owner can see visit -> check ->
      sign-up. Only the step and a short source label leave the browser: utm_source, or the platform of the
@@ -1412,7 +1417,7 @@ document.addEventListener("DOMContentLoaded",()=>{
   async function syncSession(session){
     appState.session=session||null;
     appState.user=session?.user||null;
-/*@web*/    try{tagNewGoogleAccount(appState.user)}catch{}/*@end-web*/
+    try{tagNewAccount(appState.user)}catch{}
 /*@web*/    try{if(appState.user)codeStepSignedIn()}catch{}/*@end-web*/
 /*@web*/    try{noteAccount(appState.user)}catch{}
     // signed out (a stale saved session, or a sign-out): a guest again, with whatever free checks are left
@@ -1585,7 +1590,7 @@ document.addEventListener("DOMContentLoaded",()=>{
       const {data,error}=await appState.supabase.auth.signUp({
         email,password,
         options:{
-          data:{full_name:fullName,first_name:first,last_name:last/*@web*/,...(signupSource()?{signup_source:signupSource()}:{})/*@end-web*/},
+          data:{full_name:fullName,first_name:first,last_name:last,...(signupSource()?{signup_source:signupSource()}:{})},
           /*@web*/emailRedirectTo:inviteReturnUrl()||`${window.location.origin}/`/*@end-web*//*@ios emailRedirectTo:"https://cybernetai.app/app/confirmed.html" @end-ios*/
         }
       });

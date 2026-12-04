@@ -4,7 +4,7 @@
 // stub location, referrer and localStorage; script.js is checked by its source text.
 //   node tests/run-signup-source.mjs
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 import vm from "node:vm";
 
@@ -54,34 +54,97 @@ let threw = false;
 try { check("blocked storage keeps nothing", run("https://cybernetai.app/?utm_source=a", { blocked: true }), null); } catch { threw = true; }
 check("blocked storage does not throw", threw, false);
 
-// script.js: the source reaches Supabase in both sign-up paths, web build only.
-check("email sign-up passes signup_source", /data:\{full_name:fullName,first_name:first,last_name:last\/\*@web\*\/,\.\.\.\(signupSource\(\)\?\{signup_source:signupSource\(\)\}:\{\}\)\/\*@end-web\*\/\}/.test(script), true);
-check("Google path: updateUser with signup_source", /updateUser\(\{data:\{signup_source:source\}\}\)/.test(script), true);
-check("Google path: only accounts under 15 minutes", script.includes("age<15*60*1000"), true);
-check("Google path: skipped when already set", script.includes("if(meta.signup_source)return;"), true);
-check("Google path: runs from syncSession", /appState\.user=session\?\.user\|\|null;\n\/\*@web\*\/\s+try\{tagNewGoogleAccount\(appState\.user\)\}catch\{\}\/\*@end-web\*\//.test(script), true);
+// script.js: the source reaches Supabase in every sign-up path, on the website AND in the iPhone app (Dec 2026:
+// it used to be inside /*@web*/ regions only, so app sign-ups by email, Apple or Google never carried one).
+const { applyRegions } = await import(pathToFileURL(path.join(root, "mobile", "scripts", "build-web.mjs")).href);
+const iosScript = applyRegions(script, "script.js").code;
+check("email sign-up passes signup_source (both builds)", /data:\{full_name:fullName,first_name:first,last_name:last,\.\.\.\(signupSource\(\)\?\{signup_source:signupSource\(\)\}:\{\}\)\}/.test(script), true);
+check("iOS build: email sign-up still passes signup_source", /last_name:last,\.\.\.\(signupSource\(\)\?\{signup_source:signupSource\(\)\}:\{\}\)\}/.test(iosScript), true);
+check("tag: updateUser with signup_source", /updateUser\(\{data:\{signup_source:source\}\}\)/.test(script), true);
+check("tag: only accounts under 15 minutes", script.includes("age<15*60*1000"), true);
+check("tag: skipped when already set", script.includes("if(meta.signup_source)return;"), true);
+check("tag: runs from syncSession in both builds", /appState\.user=session\?\.user\|\|null;\n    try\{tagNewAccount\(appState\.user\)\}catch\{\}\n/.test(script), true);
+check("iOS build: syncSession still tags", /appState\.user=session\?\.user\|\|null;\n    try\{tagNewAccount\(appState\.user\)\}catch\{\}/.test(iosScript), true);
+check("iOS build: never reads cn-src", iosScript.includes('"cn-src"'), false);
+check("iOS build: has the ios_app source", iosScript.includes('s:"ios_app"'), true);
 
-// The helper itself, loaded alone with a stub supabase client.
-const helper = script.match(/\/\*@web\*\/  function signupSource\(\)\{[\s\S]*?\/\*@end-web\*\//);
-check("helper block found", Boolean(helper), true);
-if (helper) {
+// The helpers themselves (signupSource + tagNewAccount), run alone with a stub supabase client: the website text as
+// it is (the @ios region is a comment there) and the iPhone text after the build's region transform.
+const start = script.indexOf("  /* Sign-up source: user_metadata"), end = script.indexOf("/*@web*/  /* Funnel counts");
+check("helper block found", start > 0 && end > start, true);
+const today2 = new Date().toISOString().slice(0, 10);
+const flush = () => new Promise(r => setTimeout(r, 0));
+function loadHelpers(code, { stored, failFirst = 0 } = {}) {
   const calls = [];
-  const box = { localStorage: { getItem: () => JSON.stringify({ s: "tiktok", m: "paid", c: "x".repeat(80), k: "ttclid", r: "", d: "2026-11-17", extra: "no" }) },
-    appState: { supabase: { auth: { updateUser: arg => { calls.push(arg); return Promise.resolve({}); } } } }, Date, JSON, String };
+  let failures = failFirst;
+  const localStorage = { getItem: k => { if (stored === "throw") throw new Error("storage must not be read"); return k === "cn-src" ? (stored ?? null) : null; } };
+  const box = { localStorage, Date, JSON, String,
+    appState: { supabase: { auth: { updateUser: arg => { calls.push(arg); return Promise.resolve(failures-- > 0 ? { data: null, error: { message: "network" } } : { data: {}, error: null }); } } } } };
   vm.createContext(box);
-  vm.runInContext(helper[0] + "\nthis.signupSource=signupSource;this.tag=tagNewGoogleAccount;", box);
-  const src = box.signupSource();
-  check("helper keeps the six fields, 60 chars", [Object.keys(src), src.c.length], [["s", "m", "c", "k", "r", "d"], 60]);
-  const now = Date.now();
-  box.tag({ created_at: new Date(now - 20 * 60 * 1000).toISOString(), user_metadata: {} });
-  check("old account not tagged", calls.length, 0);
-  box.tag({ created_at: new Date(now - 60 * 1000).toISOString(), user_metadata: { signup_source: { s: "a" } } });
-  check("already tagged not re-tagged", calls.length, 0);
-  box.tag({ created_at: new Date(now - 60 * 1000).toISOString(), user_metadata: {} });
-  check("new Google account tagged once", calls.length, 1);
-  check("tag payload", calls[0]?.data?.signup_source?.s, "tiktok");
-  box.tag({ created_at: new Date(now - 60 * 1000).toISOString(), user_metadata: {} });
-  check("never twice in one page", calls.length, 1);
+  vm.runInContext(code + "\nthis.signupSource=signupSource;this.tag=tagNewAccount;", box);
+  return { box, calls };
+}
+const fresh = (id = "u1", ms = 60 * 1000, meta = {}) => ({ id, created_at: new Date(Date.now() - ms).toISOString(), user_metadata: meta });
+if (start > 0 && end > start) {
+  const webCode = script.slice(start, end), iosCode = applyRegions(webCode, "helpers").code;
+  // website
+  {
+    const { box, calls } = loadHelpers(webCode, { stored: JSON.stringify({ s: "tiktok", m: "paid", c: "x".repeat(80), k: "ttclid", r: "", d: "2026-11-17", extra: "no" }) });
+    const src = box.signupSource();
+    check("web: helper keeps the six fields, 60 chars", [Object.keys(src), src.c.length], [["s", "m", "c", "k", "r", "d"], 60]);
+    box.tag(fresh("u1", 20 * 60 * 1000));
+    check("web: old account not tagged", calls.length, 0);
+    box.tag(fresh("u1", 60 * 1000, { signup_source: { s: "a" } }));
+    check("web: already tagged not re-tagged", calls.length, 0);
+    box.tag(fresh());
+    check("web: new Google account tagged once", calls.length, 1);
+    check("web: tag payload", calls[0]?.data?.signup_source?.s, "tiktok");
+    box.tag(fresh());
+    check("web: never twice for one account in one page", calls.length, 1);
+  }
+  {
+    const { box, calls } = loadHelpers(webCode, { stored: JSON.stringify({ s: "x" }) });
+    box.tag(fresh("u2", -2 * 60 * 1000)); // device clock 2 minutes behind the server: created_at looks like the future
+    check("web: clock running behind still tags", calls.length, 1);
+    box.tag(fresh("u3", -60 * 60 * 1000));
+    check("web: an hour in the future is not trusted", calls.length, 1);
+  }
+  {
+    const { box, calls } = loadHelpers(webCode, { stored: null });
+    box.tag(fresh());
+    check("web: no cn-src still tags (empty source, today)", calls[0]?.data?.signup_source, { s: "", m: "", c: "", k: "", r: "", d: today2 });
+  }
+  {
+    const { box, calls } = loadHelpers(webCode, { stored: JSON.stringify({ s: "x" }), failFirst: 1 });
+    box.tag(fresh());
+    await flush();
+    box.tag(fresh());
+    await flush();
+    check("web: a failed update is tried again on the next session event", calls.length, 2);
+    box.tag(fresh());
+    check("web: ...and not after it worked", calls.length, 2);
+  }
+  // iPhone app
+  check("iOS helpers: no localStorage read left", /localStorage/.test(iosCode), false);
+  {
+    const { box, calls } = loadHelpers(iosCode, { stored: "throw" });
+    check("iOS: signupSource is ios_app", box.signupSource(), { s: "ios_app", m: "", c: "", k: "", r: "", d: today2 });
+    box.tag(fresh("a1", 20 * 60 * 1000));
+    check("iOS: old account not tagged", calls.length, 0);
+    box.tag(fresh("a1", 60 * 1000, { signup_source: { s: "ios_app" } }));
+    check("iOS: already tagged not re-tagged", calls.length, 0);
+    box.tag(fresh("a1"));
+    check("iOS: new account tagged (Apple, Google or email)", calls[0]?.data, { signup_source: { s: "ios_app", m: "", c: "", k: "", r: "", d: today2 } });
+    box.tag(fresh("a1"));
+    check("iOS: tagged once", calls.length, 1);
+  }
+  {
+    const { box, calls } = loadHelpers(iosCode, { stored: "throw", failFirst: 1 });
+    box.tag(fresh("a2"));
+    await flush();
+    box.tag(fresh("a2"));
+    check("iOS: retried after a failed update", calls.length, 2);
+  }
 }
 
 // Try-first landing (17 Nov 2026): the gate head snippet (#cnGateHead) lets a signed-out visitor who

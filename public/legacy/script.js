@@ -1494,18 +1494,21 @@ document.addEventListener("DOMContentLoaded", () => {
       return null;
     }
   }
-  let signupSourceTried = false;
-  function tagNewGoogleAccount(user) {
-    if (signupSourceTried || !user || !appState.supabase) return;
+  let signupSourceTagged = "";
+  function tagNewAccount(user) {
+    if (!user || !appState.supabase || signupSourceTagged === user.id) return;
     const meta = user.user_metadata || {};
     if (meta.signup_source) return;
     const age = Date.now() - Date.parse(user.created_at || "");
-    if (!(age >= 0 && age < 15 * 60 * 1e3)) return;
-    const source = signupSource();
-    if (!source) return;
-    signupSourceTried = true;
-    appState.supabase.auth.updateUser({ data: { signup_source: source } }).catch(() => {
-    });
+    if (!(age > -5 * 60 * 1e3 && age < 15 * 60 * 1e3)) return;
+    const source = signupSource() || { s: "", m: "", c: "", k: "", r: "", d: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10) };
+    signupSourceTagged = user.id;
+    const retry = () => {
+      if (signupSourceTagged === user.id) signupSourceTagged = "";
+    };
+    appState.supabase.auth.updateUser({ data: { signup_source: source } }).then((res) => {
+      if (!res || res.error) retry();
+    }, retry);
   }
   function funnelSource() {
     const src = signupSource();
@@ -1562,7 +1565,7 @@ document.addEventListener("DOMContentLoaded", () => {
     appState.session = session || null;
     appState.user = (session == null ? void 0 : session.user) || null;
     try {
-      tagNewGoogleAccount(appState.user);
+      tagNewAccount(appState.user);
     } catch (e) {
     }
     try {
@@ -1793,13 +1796,7 @@ document.addEventListener("DOMContentLoaded", () => {
         email,
         password,
         options: {
-          data: {
-            full_name: fullName,
-            first_name: first,
-            last_name: last,
-            ...signupSource() ? { signup_source: signupSource() } : {}
-            /*@end-web*/
-          },
+          data: { full_name: fullName, first_name: first, last_name: last, ...signupSource() ? { signup_source: signupSource() } : {} },
           /*@web*/
           emailRedirectTo: inviteReturnUrl() || `${window.location.origin}/`
           /*@end-web*/

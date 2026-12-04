@@ -108,9 +108,11 @@ try {
     }
     const metadata = find(n => n.type === "Property" && n.key?.name === "data" && n.value?.type === "ObjectExpression" && /full_name/.test(src(n.value)));
     let names = null;
-    try { names = new Function("fullName", "first", "last", `return (${src(metadata?.value)});`); } catch (error) { check("sign-up metadata can be run", false, error.message); }
+    try { names = new Function("fullName", "first", "last", `${src(fnNamed("signupSource"))};
+return (${src(metadata?.value)});`); } catch (error) { check("sign-up metadata can be run", false, error.message); }
     if (names) {
-      check("sign-up sends the name", JSON.stringify(names("Ana Lima", "Ana", "Lima")) === JSON.stringify({ full_name: "Ana Lima", first_name: "Ana", last_name: "Lima" }));
+      // Dec 2026: and the app's sign-up source (signupSource() is the app's own, never the website's cn-src one)
+      check("sign-up sends the name and the ios_app source", JSON.stringify(names("Ana Lima", "Ana", "Lima")) === JSON.stringify({ full_name: "Ana Lima", first_name: "Ana", last_name: "Lima", signup_source: { s: "ios_app", m: "", c: "", k: "", r: "", d: new Date().toISOString().slice(0, 10) } }), names("Ana Lima", "Ana", "Lima"));
     }
     const nameInputs = [...html.matchAll(/<input [^>]*id="signup(First|Last)Name"[^>]*>/g)].map(m => m[0]);
     check("sign-up name inputs are in the app and required", nameInputs.length === 2 && nameInputs.every(i => /\brequired\b/.test(i)) && /<label for="signupFirstName">First name<\/label>/.test(html) && /<label for="signupLastName">Last name<\/label>/.test(html), nameInputs);
